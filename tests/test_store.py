@@ -185,6 +185,49 @@ class TestQuatMemory(unittest.TestCase):
         self.assertEqual(read_op.payload, (1, 0, 0, 1))
         self.assertTrue(read_op.verify())
 
+    def test_negative_address_rejected(self) -> None:
+        contract = QuatBridgeContract.default()
+        mem = QuatMemory(size=64, contract=contract, rng=random.Random(42), sigma_fraction=0.0)
+        with self.assertRaises(IndexError):
+            mem.program(-1, 0)
+        with self.assertRaises(IndexError):
+            mem.read(-1)
+
+    def test_negative_start_write_operon_rejected(self) -> None:
+        contract = QuatBridgeContract.default()
+        mem = QuatMemory(size=256, contract=contract, rng=random.Random(42), sigma_fraction=0.0)
+        p = make_promoter(role=1, payload_len=4, shape_a=2, shape_b=2)
+        operon = Operon.create(p, (1, 0, 0, 1))
+        self.assertFalse(mem.write_operon(-1, operon))
+
+    def test_read_operon_too_small_memory_returns_none(self) -> None:
+        contract = QuatBridgeContract.default()
+        mem = QuatMemory(size=16, contract=contract, rng=random.Random(42), sigma_fraction=0.0)
+        # Memory too small to hold a full operon (promoter alone is 32 quats)
+        result = mem.read_operon(0)
+        self.assertIsNone(result)
+
+    def test_read_operon_negative_start_returns_none(self) -> None:
+        contract = QuatBridgeContract.default()
+        mem = QuatMemory(size=256, contract=contract, rng=random.Random(42), sigma_fraction=0.0)
+        self.assertIsNone(mem.read_operon(-1))
+
+
+class TestQuatStoreIndexSafety(unittest.TestCase):
+    """QuatStore.read_operon returns None for invalid indices."""
+
+    def test_out_of_range_index_returns_none(self) -> None:
+        store = QuatStore()
+        p = make_promoter(role=3, payload_len=2, shape_a=2, shape_b=0)
+        operon = Operon.create(p, (1, 2))
+        store.write_operon((0, 0, 0, 0), operon)
+        # Only 1 operon stored, index 5 is out of range
+        self.assertIsNone(store.read_operon((0, 0, 0, 0), 5))
+
+    def test_missing_genome_returns_none(self) -> None:
+        store = QuatStore()
+        self.assertIsNone(store.read_operon((1, 1, 1, 1)))
+
 
 if __name__ == "__main__":
     unittest.main()

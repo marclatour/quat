@@ -243,22 +243,37 @@ class QuatMemory:
             raise ValueError("size must be positive")
         self._cells = [QuatCell() for _ in range(self.size)]
 
+    def _check_address(self, address: int) -> None:
+        if address < 0 or address >= self.size:
+            raise IndexError(f"address {address} out of range [0, {self.size})")
+
     def program(self, address: int, symbol: int) -> None:
         """Write a single quaternary symbol at *address*."""
+        self._check_address(address)
         self._cells[address].program(symbol, self.contract)
 
     def read(self, address: int) -> SnapResult:
         """Read a single cell through the bridge snap pipeline."""
+        self._check_address(address)
         return self._cells[address].read(self.contract, self.rng, self.sigma_fraction)
 
     def program_block(self, start: int, symbols: Sequence[int]) -> None:
         """Program a contiguous block of cells."""
+        if start < 0 or start + len(symbols) > self.size:
+            raise IndexError(
+                f"block [{start}, {start + len(symbols)}) out of range [0, {self.size})"
+            )
         for offset, sym in enumerate(symbols):
-            self.program(start + offset, sym)
+            self._cells[start + offset].program(sym, self.contract)
 
     def read_block(self, start: int, length: int) -> list[SnapResult]:
         """Read a contiguous block of cells."""
-        return [self.read(start + i) for i in range(length)]
+        if start < 0 or start + length > self.size:
+            raise IndexError(
+                f"block [{start}, {start + length}) out of range [0, {self.size})"
+            )
+        return [self._cells[start + i].read(self.contract, self.rng, self.sigma_fraction)
+                for i in range(length)]
 
     def apply_drift(self, drift_rate: float = 0.0, elapsed: float = 1.0) -> None:
         """Apply drift to every cell in the memory."""
@@ -270,15 +285,23 @@ class QuatMemory:
         if not operon.verify():
             return False
         flat = operon.promoter + operon.payload + operon.terminator
-        if start + len(flat) > self.size:
+        if start < 0 or start + len(flat) > self.size:
             return False
         self.program_block(start, flat)
         return True
 
     def read_operon(self, start: int) -> Operon | None:
-        """Read an operon from memory at *start*, re-snapping through bridge."""
-        # Read promoter
-        promoter_snaps = self.read_block(start, PROMOTER_LENGTH)
+        """Read an operon from memory at *start*, re-snapping through bridge.
+
+        Returns None if the address is out of range or the operon is invalid.
+        """
+        if start < 0:
+            return None
+
+        try:
+            promoter_snaps = self.read_block(start, PROMOTER_LENGTH)
+        except IndexError:
+            return None
         promoter_syms: list[int] = []
         for snap in promoter_snaps:
             if snap.symbol is None:
@@ -293,7 +316,10 @@ class QuatMemory:
 
         payload_len = parsed["payload_len"]
         payload_start = start + PROMOTER_LENGTH
-        payload_snaps = self.read_block(payload_start, payload_len)
+        try:
+            payload_snaps = self.read_block(payload_start, payload_len)
+        except IndexError:
+            return None
         payload_syms: list[int] = []
         for snap in payload_snaps:
             if snap.symbol is None:
@@ -302,7 +328,10 @@ class QuatMemory:
         payload = tuple(payload_syms)
 
         term_start = payload_start + payload_len
-        term_snaps = self.read_block(term_start, TERMINATOR_LENGTH)
+        try:
+            term_snaps = self.read_block(term_start, TERMINATOR_LENGTH)
+        except IndexError:
+            return None
         term_syms: list[int] = []
         for snap in term_snaps:
             if snap.symbol is None:
@@ -336,5 +365,8 @@ class QuatStore:
         candidates = self._storage.get(key)
         if not candidates:
             return None
-        operon = candidates[index]
+        try:
+            operon = candidates[index]
+        except IndexError:
+            return None
         return operon if operon.verify() else None

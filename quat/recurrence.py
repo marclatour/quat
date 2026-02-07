@@ -14,12 +14,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import random
-from typing import Sequence
 
 from .bridge import EdgeEvent, QuatBridgeContract, SnapResult
 from .com import QuatCrossbar
-from .store import Operon, QuatStore, make_promoter, parse_promoter
-from .types import validate_quat
+from .store import Operon, QuatStore, make_promoter
 
 
 @dataclass(frozen=True)
@@ -86,7 +84,7 @@ def run_quat_breath_recurrence(
 
     Data remains quaternary in storage and interfaces:
     - state payload is two quats
-    - weight payload is four quats (2×2)
+    - weight payload is four quats (2x2)
     - floats only for physics sim, never stored
     """
     if cycles <= 0:
@@ -97,7 +95,7 @@ def run_quat_breath_recurrence(
     store = QuatStore()
     genome_id = (0, 0, 0, 0)
 
-    # -- Store weight operon (2×2 identity-like) ----------------------------
+    # -- Store weight operon (2x2 identity-like) ----------------------------
     weight_promoter = make_promoter(
         role=1,          # WEIGHTS
         payload_len=4,
@@ -131,6 +129,28 @@ def run_quat_breath_recurrence(
     if not store.write_operon(genome_id, state_operon):
         raise RuntimeError("failed to persist initial state operon")
 
+    # -- Build crossbar once (weights don't change) -------------------------
+    crossbar = QuatCrossbar(
+        rows=2,
+        cols=2,
+        contract=bridge,
+        rng=rng,
+        sigma_fraction=programming_sigma,
+    )
+    crossbar.set_weights_from_operon(weight_operon)
+
+    # Nominal conductances (loop invariant)
+    g_mat = crossbar.conductance_matrix(sigma_fraction=0.0)
+    conductances = tuple(float(g_mat[r, c]) for r in range(2) for c in range(2))
+
+    # Current range for normalisation (loop invariant):
+    # min = all Q0 inputs (V=0.125) x all Q0 weights (G=10uS) x nrows
+    # max = all Q3 inputs (V=0.875) x all Q3 weights (G=100uS) x nrows
+    min_v = (0.5 / 4.0) * crossbar.v_ref   # Q0 voltage
+    max_v = (3.5 / 4.0) * crossbar.v_ref   # Q3 voltage
+    min_current = crossbar.rows * min_v * bridge.centers[0]
+    max_current = crossbar.rows * max_v * bridge.centers[-1]
+
     safe_events = 0
     edge_events = 0
     contract_violations = 0
@@ -138,39 +158,17 @@ def run_quat_breath_recurrence(
     logs: list[CycleLog] = []
 
     for cycle_idx in range(cycles):
-        # 1. Retrieve operons
-        weights = store.read_operon(genome_id, 0)
+        # 1. Retrieve state operon
         state = store.read_operon(genome_id, -1)
-        if weights is None or state is None:
+        if state is None:
             raise RuntimeError("store read failed")
 
         input_quats = state.payload
 
-        # 2. Build crossbar and compute MVM
-        crossbar = QuatCrossbar(
-            rows=2,
-            cols=2,
-            contract=bridge,
-            rng=rng,
-            sigma_fraction=programming_sigma,
-        )
-        crossbar.set_weights_from_operon(weights)
-
-        # Record conductances for log
-        g_mat = crossbar.conductance_matrix(noisy=False)
-        conductances = tuple(float(g_mat[r, c]) for r in range(2) for c in range(2))
-
+        # 2. Compute MVM
         raw_currents_list = crossbar.mvm(input_quats, sigma_fraction=programming_sigma)
 
-        # Current range for normalisation:
-        # min = all Q0 inputs (V=0.125) × all Q0 weights (G=10µS) × nrows
-        # max = all Q3 inputs (V=0.875) × all Q3 weights (G=100µS) × nrows
-        min_v = (0.5 / 4.0) * crossbar.v_ref   # Q0 voltage
-        max_v = (3.5 / 4.0) * crossbar.v_ref   # Q3 voltage
-        min_current = crossbar.rows * min_v * bridge.centers[0]
-        max_current = crossbar.rows * max_v * bridge.centers[-1]
-
-        # 3. Apply noise/drift → snap/heal
+        # 3. Apply noise/drift -> snap/heal
         next_state: list[int] = []
         cycle_events: list[EdgeEvent] = []
         saw_edge = False
@@ -182,7 +180,8 @@ def run_quat_breath_recurrence(
                 current, min_current=min_current, max_current=max_current,
             )
             # Read noise (applied in normalised domain)
-            norm += rng.gauss(0.0, read_sigma)
+            if read_sigma > 0:
+                norm += rng.gauss(0.0, read_sigma)
             # Apply drift in normalised domain
             if drift_rate > 0:
                 norm += drift_rate * rng.gauss(0.0, 0.01)
@@ -249,7 +248,7 @@ def run_quat_breath_recurrence(
 
         if verbose:
             print(
-                f"[{cycle_idx:4d}] in={input_quats} → out={tuple(next_state)} "
+                f"[{cycle_idx:4d}] in={input_quats} -> out={tuple(next_state)} "
                 f"events={[e.value for e in cycle_events]} flags={flags}"
             )
 

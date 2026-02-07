@@ -202,6 +202,8 @@ class QuatBridgeContract:
         """Add Gaussian noise.  sigma_fraction is relative to conductance_span."""
         if sigma_fraction < 0:
             raise ValueError("sigma_fraction must be non-negative")
+        if sigma_fraction == 0.0:
+            return value
         sigma_abs = sigma_fraction * self.conductance_span
         return value + rng.gauss(0.0, sigma_abs)
 

@@ -14,8 +14,8 @@ from typing import Sequence
 
 import numpy as np
 
-from .bridge import EdgeEvent, QuatBridgeContract, SnapResult
-from .store import Operon, QuatStore, make_promoter
+from .bridge import QuatBridgeContract, SnapResult
+from .store import Operon, parse_promoter
 from .types import validate_quat
 
 
@@ -55,8 +55,6 @@ class QuatCrossbar:
 
     def set_weights_from_operon(self, operon: Operon) -> None:
         """Load weights from a QuatStore operon payload (row-major)."""
-        from .store import parse_promoter
-
         parsed = parse_promoter(operon.promoter)
         shape_a, shape_b = parsed["shape_a"], parsed["shape_b"]
         if shape_a != self.rows or shape_b != self.cols:
@@ -70,14 +68,33 @@ class QuatCrossbar:
             rows.append(list(operon.payload[r * self.cols : (r + 1) * self.cols]))
         self.set_weights(rows)
 
-    def conductance_matrix(self, noisy: bool = True) -> np.ndarray:
-        """Return M×N conductance matrix (µS), optionally with noise."""
+    def conductance_matrix(
+        self,
+        noisy: bool | None = None,
+        *,
+        sigma_fraction: float | None = None,
+    ) -> np.ndarray:
+        """Return M×N conductance matrix (µS), optionally with noise.
+
+        Backward-compatible API:
+        - ``conductance_matrix(noisy=False)`` forces noiseless conductances.
+        - ``conductance_matrix(noisy=True)`` uses ``self.sigma_fraction``.
+        - ``conductance_matrix(sigma_fraction=x)`` uses explicit sigma.
+
+        If both are provided, ``sigma_fraction`` takes precedence.
+        """
+        if sigma_fraction is not None:
+            sf = sigma_fraction
+        elif noisy is False:
+            sf = 0.0
+        else:
+            sf = self.sigma_fraction
         mat = np.zeros((self.rows, self.cols), dtype=np.float64)
         for r in range(self.rows):
             for c in range(self.cols):
                 g = self.contract.to_conductance(self._weights[r][c])
-                if noisy and self.sigma_fraction > 0:
-                    g = self.contract.add_noise(g, self.rng, self.sigma_fraction)
+                if sf > 0:
+                    g = self.contract.add_noise(g, self.rng, sf)
                 mat[r, c] = g
         return mat
 
@@ -105,11 +122,7 @@ class QuatCrossbar:
             [((sym + 0.5) / 4.0) * self.v_ref for sym in input_symbols], dtype=np.float64,
         )
 
-        sf = sigma_fraction if sigma_fraction is not None else self.sigma_fraction
-        old_sf = self.sigma_fraction
-        self.sigma_fraction = sf
-        g = self.conductance_matrix(noisy=(sf > 0))
-        self.sigma_fraction = old_sf
+        g = self.conductance_matrix(sigma_fraction=sigma_fraction)
 
         # I_col[j] = sum_i V[i] * G[i,j]  (KCL along columns)
         currents = voltages @ g

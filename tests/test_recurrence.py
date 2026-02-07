@@ -48,8 +48,8 @@ class TestSelfHealingUnderNoise(unittest.TestCase):
         report = run_quat_breath_recurrence(
             cycles=1000,
             seed=42,
-            programming_sigma=0.015,
-            read_sigma=0.015,
+            programming_sigma=0.05,
+            read_sigma=0.05,
         )
         self.assertEqual(report.cycles, 1000)
         self.assertEqual(report.contract_violations, 0)
